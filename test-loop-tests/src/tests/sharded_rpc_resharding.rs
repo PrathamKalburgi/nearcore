@@ -21,7 +21,10 @@ use near_primitives::types::{
     AccountId, Balance, BlockHeight, BlockId, BlockReference, Finality, ShardId,
 };
 use near_primitives::version::PROTOCOL_VERSION;
-use near_primitives::views::{FinalExecutionOutcomeView, QueryRequest, TxExecutionStatus};
+use near_primitives::views::{
+    FinalExecutionOutcomeView, FinalExecutionOutcomeViewEnum, FinalExecutionOutcomeWithReceiptView,
+    QueryRequest, TxExecutionStatus,
+};
 use near_store::ShardUId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -97,15 +100,19 @@ fn wait_for_shard_layout_change(
 
 fn submit_cross_shard_tx(
     env: &mut TestLoopEnv,
-    rpc_account: &AccountId,
+    nonce_source_account: &AccountId,
+    submit_rpc_account: &AccountId,
     sender: &AccountId,
     receiver: &AccountId,
 ) -> (CryptoHash, FinalExecutionOutcomeView) {
-    let tx =
-        env.node_for_account(rpc_account).tx_send_money(sender, receiver, Balance::from_near(1));
+    let tx = env.node_for_account(nonce_source_account).tx_send_money(
+        sender,
+        receiver,
+        Balance::from_near(1),
+    );
     let tx_hash = tx.get_hash();
     let response = env
-        .runner_for_account(rpc_account)
+        .runner_for_account(submit_rpc_account)
         .run_with_jsonrpc_client(
             |client| client.send_tx(tx, TxExecutionStatus::Final),
             Duration::seconds(10),
@@ -114,6 +121,27 @@ fn submit_cross_shard_tx(
     let outcome =
         response.final_execution_outcome.expect("missing final_execution_outcome").into_outcome();
     (tx_hash, outcome)
+}
+
+fn assert_final_outcome_matches(
+    method: &str,
+    sender: &AccountId,
+    outcome: &FinalExecutionOutcomeView,
+    submit_outcome: &FinalExecutionOutcomeView,
+) {
+    assert_eq!(outcome.status, submit_outcome.status, "{method} status mismatch for {sender}");
+    assert_eq!(
+        outcome.transaction, submit_outcome.transaction,
+        "{method} envelope mismatch for {sender}"
+    );
+    assert_eq!(
+        outcome.transaction_outcome, submit_outcome.transaction_outcome,
+        "{method} transaction_outcome mismatch for {sender}"
+    );
+    assert_eq!(
+        outcome.receipts_outcome, submit_outcome.receipts_outcome,
+        "{method} receipts_outcome mismatch for {sender}"
+    );
 }
 
 fn assert_tx_rpc_matches(
@@ -137,20 +165,12 @@ fn assert_tx_rpc_matches(
         .unwrap_or_else(|e| {
             panic!("tx RPC for {tx_hash} ({sender}) on {rpc_account} failed: {e:?}")
         });
-    let tx_outcome = tx_resp.final_execution_outcome.expect("missing tx outcome").into_outcome();
-    assert_eq!(tx_outcome.status, submit_outcome.status, "tx status mismatch for {sender}");
-    assert_eq!(
-        tx_outcome.transaction, submit_outcome.transaction,
-        "tx envelope mismatch for {sender}"
-    );
-    assert_eq!(
-        tx_outcome.transaction_outcome, submit_outcome.transaction_outcome,
-        "tx transaction_outcome mismatch for {sender}"
-    );
-    assert_eq!(
-        tx_outcome.receipts_outcome, submit_outcome.receipts_outcome,
-        "tx receipts_outcome mismatch for {sender}"
-    );
+    let FinalExecutionOutcomeViewEnum::FinalExecutionOutcome(tx_outcome) =
+        tx_resp.final_execution_outcome.expect("missing tx outcome")
+    else {
+        panic!("tx RPC for {sender} unexpectedly returned FinalExecutionOutcomeWithReceipt");
+    };
+    assert_final_outcome_matches("tx", sender, &tx_outcome, submit_outcome);
 
     let tx_status_resp = env
         .runner_for_account(rpc_account)
@@ -158,24 +178,18 @@ fn assert_tx_rpc_matches(
         .unwrap_or_else(|e| {
             panic!("tx_status RPC for {tx_hash} ({sender}) on {rpc_account} failed: {e:?}")
         });
-    let tx_status_outcome =
-        tx_status_resp.final_execution_outcome.expect("missing tx_status outcome").into_outcome();
-    assert_eq!(
-        tx_status_outcome.status, submit_outcome.status,
-        "tx_status status mismatch for {sender}"
-    );
-    assert_eq!(
-        tx_status_outcome.transaction, submit_outcome.transaction,
-        "tx_status envelope mismatch for {sender}"
-    );
-    assert_eq!(
-        tx_status_outcome.transaction_outcome, submit_outcome.transaction_outcome,
-        "tx_status transaction_outcome mismatch for {sender}"
-    );
-    assert_eq!(
-        tx_status_outcome.receipts_outcome, submit_outcome.receipts_outcome,
-        "tx_status receipts_outcome mismatch for {sender}"
-    );
+    let FinalExecutionOutcomeViewEnum::FinalExecutionOutcomeWithReceipt(
+        FinalExecutionOutcomeWithReceiptView { final_outcome: tx_status_outcome, receipts },
+    ) = tx_status_resp.final_execution_outcome.expect("missing tx_status outcome")
+    else {
+        panic!("tx_status RPC for {sender} unexpectedly omitted receipts");
+    };
+    let receipt_ids: Vec<CryptoHash> = receipts.iter().map(|r| r.receipt_id).collect();
+    let expected_receipt_ids: Vec<CryptoHash> =
+        submit_outcome.receipts_outcome.iter().map(|r| r.id).collect();
+    assert!(!receipt_ids.is_empty(), "tx_status should return non-empty receipts for {sender}");
+    assert_eq!(receipt_ids, expected_receipt_ids, "tx_status receipt IDs mismatch for {sender}");
+    assert_final_outcome_matches("tx_status", sender, &tx_status_outcome, submit_outcome);
 }
 
 /// Test harness for sharded RPC tests with dynamic resharding.
@@ -363,9 +377,9 @@ fn test_rpc_tx_status_after_resharding() {
     let rpc_id = rpc_account_id();
 
     let (tx_lr_hash, submit_lr) =
-        submit_cross_shard_tx(&mut env, &rpc_id, &left_account, &right_account);
+        submit_cross_shard_tx(&mut env, &rpc_id, &rpc_id, &left_account, &right_account);
     let (tx_rl_hash, submit_rl) =
-        submit_cross_shard_tx(&mut env, &rpc_id, &right_account, &left_account);
+        submit_cross_shard_tx(&mut env, &rpc_id, &rpc_id, &right_account, &left_account);
 
     let post_layout =
         wait_for_shard_layout_change(&mut env, &validator, &base_shard_layout, epoch_length);
@@ -429,9 +443,9 @@ fn test_sharded_rpc_pool_tx_status_after_resharding() {
         .build();
 
     let (tx_lr_hash, submit_lr) =
-        submit_cross_shard_tx(&mut env, &rpc0, &left_account, &right_account);
+        submit_cross_shard_tx(&mut env, &rpc0, &rpc0, &left_account, &right_account);
     let (tx_rl_hash, submit_rl) =
-        submit_cross_shard_tx(&mut env, &rpc1, &right_account, &left_account);
+        submit_cross_shard_tx(&mut env, &rpc0, &rpc1, &right_account, &left_account);
 
     let post_layout =
         wait_for_shard_layout_change(&mut env, &validator, &base_shard_layout, epoch_length);
