@@ -78,7 +78,7 @@ jobs:
       - name: Cargo check workspace (no test_features)
         run: |
           cargo check --workspace
-          cargo check -p near-store -p near-chain -p near-flat-storage -p nearcore -p test-loop-tests --tests
+          cargo check -p near-store -p near-chain -p near-flat-storage -p nearcore --tests
 
       - name: Cargo clippy (resharding + test-loop crates with test_features)
         run: cargo clippy -p near-store -p near-chain -p nearcore -p integration-tests -p test-loop-tests --tests --features test_features -- -D warnings
