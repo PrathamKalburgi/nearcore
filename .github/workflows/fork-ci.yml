@@ -1,0 +1,134 @@
+name: Fork CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or ref on PrathamKalburgi/nearcore to verify"
+        required: true
+        default: "master"
+        type: string
+      restart_filter:
+        description: "Filter for test-loop restart tests (empty to skip)"
+        required: false
+        default: "slow_test_resharding_v3_restart_"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+jobs:
+  style:
+    name: "Style & Formatting"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Check import blocks
+        run: python3 scripts/check_import_blocks.py
+
+  check-clippy:
+    name: "Check & Clippy"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+      RUSTFLAGS: "-Ctarget-feature=+sse2,+ssse3,+sse4.1,+sse4.2,+popcnt,+fma,+bmi1,+bmi2,+lzcnt,+movbe,+pclmulqdq -Cforce-unwind-tables=y -C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y lld clang libssl-dev pkg-config
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "fork-ci-check"
+          cache-on-failure: true
+
+      - name: Cargo check workspace (no test_features)
+        run: cargo check --workspace --tests
+
+      - name: Cargo clippy (resharding + test-loop crates with test_features)
+        run: cargo clippy -p near-store -p near-chain -p nearcore -p integration-tests -p test-loop-tests --tests --features test_features -- -D warnings
+
+  tests:
+    name: "Resharding Unit & Restart Tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "3"
+      RUST_LOG: "info,test_loop=warn"
+      RUSTFLAGS: "-Ctarget-feature=+sse2,+ssse3,+sse4.1,+sse4.2,+popcnt,+fma,+bmi1,+bmi2,+lzcnt,+movbe,+pclmulqdq -Cforce-unwind-tables=y -C link-arg=-fuse-ld=lld"
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y lld clang libssl-dev pkg-config
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "fork-ci-tests"
+          cache-on-failure: true
+
+      - name: Unit tests (near-store loading & shard_tries)
+        run: |
+          cargo test -p near-store trie::mem::loading
+          cargo test -p near-store trie::shard_tries
+
+      - name: Unit tests (near-chain resharding)
+        run: cargo test -p near-chain resharding::
+
+      - name: Integration restart tests (test-loop-tests)
+        if: inputs.restart_filter != ''
+        run: cargo test -p test-loop-tests --features test_features ${{ inputs.restart_filter }} -- --nocapture --test-threads=2
