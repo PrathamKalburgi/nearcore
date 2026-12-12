@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain
+        run: cargo --version && rustc --version
 
       - name: Check formatting
         run: cargo fmt -- --check
@@ -72,7 +72,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lld clang libssl-dev pkg-config
 
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain
+        run: cargo --version && rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -114,7 +114,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lld clang libssl-dev pkg-config
 
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain
+        run: cargo --version && rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -127,8 +127,10 @@ jobs:
           cargo test -p near-store trie::shard_tries
 
       - name: Unit tests (near-chain resharding)
-        run: cargo test -p near-chain resharding::
+        run: |
+          cargo test -p near-chain resharding::
 
       - name: Integration restart tests (test-loop-tests)
         if: inputs.restart_filter != ''
-        run: cargo test -p test-loop-tests --features test_features ${{ inputs.restart_filter }} -- --nocapture --test-threads=2
+        run: |
+          cargo test -p test-loop-tests --features test_features "${{ inputs.restart_filter }}" -- --nocapture --test-threads=2
