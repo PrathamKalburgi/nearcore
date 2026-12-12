@@ -1,0 +1,91 @@
+name: Fork CI(targetted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or ref on PrathamKalburgi/nearcore to verify"
+        required: true
+        default: "master"
+        type: string
+      restart_filter:
+        description: "Filter for test-loop restart tests (empty to skip)"
+        required: false
+        default: "slow_test_resharding_v3_restart_"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+jobs:
+  tests:
+    name: "Resharding Unit & Restart Tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: "256"
+      RUST_LOG: "info,test_loop=warn"
+      RUSTFLAGS: "-Ctarget-feature=+sse2,+ssse3,+sse4.1,+sse4.2,+popcnt,+fma,+bmi1,+bmi2,+lzcnt,+movbe,+pclmulqdq -Cforce-unwind-tables=y -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--threads=2"
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/lib/node_modules \
+            /usr/local/share/boost \
+            /usr/share/swift
+          sudo docker image prune --all --force || true
+          df -h
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lld clang libclang-dev libssl-dev pkg-config cmake
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: cargo --version && rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "fork-ci-tests"
+          cache-on-failure: true
+
+      - name: Unit tests (near-store loading & shard_tries)
+        run: |
+          cargo test -p near-store --features test_features trie::mem::loading
+          cargo test -p near-store --features test_features trie::shard_tries
+
+      - name: Unit tests (near-chain resharding)
+        run: |
+          cargo test -p near-chain --features test_features resharding::
+
+      - name: Integration restart tests (test-loop-tests)
+        if: inputs.restart_filter != ''
+        env:
+          RESTART_FILTER: ${{ inputs.restart_filter }}
+        run: |
+          cargo test -p test-loop-tests --lib --features test_features "$RESTART_FILTER" -- --nocapture --test-threads=2
