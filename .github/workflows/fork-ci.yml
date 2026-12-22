@@ -48,7 +48,7 @@ jobs:
   check-clippy:
     name: "Check & Clippy"
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: "3"
       RUSTFLAGS: "-Ctarget-feature=+sse2,+ssse3,+sse4.1,+sse4.2,+popcnt,+fma,+bmi1,+bmi2,+lzcnt,+movbe,+pclmulqdq -Cforce-unwind-tables=y -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--threads=2"
@@ -89,14 +89,11 @@ jobs:
           cache-on-failure: true
 
       - name: Cargo check workspace (no test_features)
-        run: |
-          cargo check --workspace
-          cargo check -p near-store -p near-chain -p near-flat-storage -p nearcore --tests
+        run: cargo check --workspace
 
-      - name: Cargo clippy (resharding + test-loop crates)
+      - name: Cargo clippy (all features, all targets)
         run: |
-          cargo clippy -p near-flat-storage -p near-store -p near-chain --tests -- -D warnings -A clippy::needless_pass_by_ref_mut
-          cargo clippy -p near-store -p near-chain -p nearcore -p integration-tests -p test-loop-tests --tests --features test_features -- -D warnings -A clippy::needless_pass_by_ref_mut
+          RUSTFLAGS="${RUSTFLAGS} -D warnings" cargo clippy --all-features --all-targets --locked
 
   tests:
     name: "Resharding Unit & Restart Tests"
